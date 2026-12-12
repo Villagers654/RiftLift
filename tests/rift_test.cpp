@@ -1,5 +1,6 @@
 #include "common/rift/game.h"
 #include "common/rift/local_games.h"
+#include "common/rift/detection.h"
 #include "tests/temp_dir.h"
 #include <doctest/doctest.h>
 
@@ -178,4 +179,62 @@ TEST_CASE("Steam library folders") {
               "\"AppState\" { \"appid\" \"10\" \"name\" \"Flat Game\" \"installdir\" \"Flat\" }");
   test::write(steam / "steamapps/common/Flat/Flat.exe", "MZ");
   CHECK(rift::steam_oculus_games(steam.path).empty());
+}
+
+namespace {
+// The smallest file is_pe64 accepts: MZ, e_lfanew = 64, then an x64 PE signature.
+std::string pe64() {
+  std::string bytes(64, '\0');
+  bytes[0] = 'M', bytes[1] = 'Z', bytes[0x3C] = 64;
+  return bytes + std::string("PE\0\0\x64\x86", 6);
+}
+} // namespace
+
+TEST_CASE("an Unreal bootstrapper leads to its shipping binary") {
+  TempDir dir("bootstrap");
+  auto root = dir.path;
+  SUBCASE("same name") {
+    test::write(root / "ADR1FT/Binaries/Win64/ADR1FT-Win64-Shipping.exe", pe64());
+    CHECK(rift::unreal_shipping_for_bootstrap(root / "ADR1FT.exe") ==
+          root / "ADR1FT/Binaries/Win64/ADR1FT-Win64-Shipping.exe");
+  }
+  SUBCASE("other case (Aircar.exe → AirCar-Win64-Shipping.exe)") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Aircar/Binaries/Win64/AirCar-Win64-Shipping.exe", pe64());
+    CHECK(rift::unreal_shipping_for_bootstrap(root / "Aircar.exe") ==
+          root / "Aircar/Binaries/Win64/AirCar-Win64-Shipping.exe");
+  }
+  SUBCASE("other project name, the only project beside Engine") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe", pe64());
+    test::write(root / "Sandman/Content/x.pak", "");
+    CHECK(rift::unreal_shipping_for_bootstrap(root / "DamagedCore.exe") ==
+          root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe");
+  }
+  SUBCASE("without an Engine folder nothing is guessed") {
+    test::write(root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "DamagedCore.exe"));
+  }
+  SUBCASE("Engine's own UE4Game needs the project and is not taken") {
+    test::write(root / "Engine/Binaries/Win64/UE4Game-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "ShowdownDemo.exe"));
+  }
+  SUBCASE("two projects: the name decides, otherwise nothing") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "A/Binaries/Win64/Game-Win64-Shipping.exe", pe64());
+    test::write(root / "B/Binaries/Win64/Tool-Win64-Shipping.exe", pe64());
+    CHECK(rift::unreal_shipping_for_bootstrap(root / "game.exe") == root / "A/Binaries/Win64/Game-Win64-Shipping.exe");
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "Other.exe"));
+  }
+  SUBCASE("a stub that is not PE64, or a shipping binary itself, is left alone") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe", "MZ");
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "Game.exe"));
+    test::write(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe"));
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "Game.bat"));
+  }
+  SUBCASE("a missing folder is no error") {
+    CHECK_FALSE(rift::unreal_shipping_for_bootstrap(root / "gone/Game.exe"));
+  }
 }

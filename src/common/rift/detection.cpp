@@ -230,12 +230,42 @@ bool is_unity_player(const fs::path &executable) {
   return fs::is_directory(executable.parent_path() / paths::from_utf8(paths::utf8(executable.stem()) + "_Data"), ec);
 }
 std::optional<fs::path> unreal_shipping_for_bootstrap(const fs::path &executable) {
+  if (lower(paths::utf8(executable.extension())) != ".exe" || name_of(executable).ends_with("-win64-shipping.exe"))
+    return std::nullopt;
+  const auto root = executable.parent_path();
   auto stem = paths::utf8(executable.stem());
-  auto shipping = executable.parent_path() / paths::from_utf8(stem) / "Binaries" / "Win64" /
-                  paths::from_utf8(stem + "-Win64-Shipping.exe");
-  if (lower(paths::utf8(executable.extension())) == ".exe" && is_pe64(shipping))
+  auto shipping = root / paths::from_utf8(stem) / "Binaries" / "Win64" / paths::from_utf8(stem + "-Win64-Shipping.exe");
+  if (is_pe64(shipping))
     return shipping;
-  return std::nullopt;
+  // The project folder and binary need not repeat the bootstrapper's name
+  // ("Aircar.exe" starts "Aircar/…/AirCar-Win64-Shipping.exe", "DamagedCore.exe"
+  // starts "Sandman/…"). A bootstrapper sits beside the engine's own folder;
+  // its game is then the one shipping binary of a project folder next to it.
+  // Engine/…/UE4Game-*.exe is skipped: it needs the project passed in.
+  std::error_code ec;
+  if (!fs::is_directory(root / "Engine", ec))
+    return std::nullopt;
+  std::vector<fs::path> found;
+  for (const auto &project : fs::directory_iterator(root, ec)) {
+    if (!project.is_directory(ec) || name_of(project.path()) == "engine")
+      continue;
+    std::error_code inner;
+    for (const auto &entry : fs::directory_iterator(project.path() / "Binaries" / "Win64", inner))
+      if (name_of(entry.path()).ends_with("-win64-shipping.exe") && is_pe64(entry.path()))
+        found.push_back(entry.path());
+  }
+  if (found.size() == 1)
+    return found.front();
+  // Several projects: only a name match is certain, so ambiguity keeps the bootstrapper.
+  const auto want = lower(stem) + "-win64-shipping.exe";
+  std::optional<fs::path> match;
+  for (const auto &exe : found)
+    if (name_of(exe) == want) {
+      if (match)
+        return std::nullopt;
+      match = exe;
+    }
+  return match;
 }
 fs::path best_windows_executable(const fs::path &root, const fs::path &preferred) {
   std::error_code ec;

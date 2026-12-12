@@ -19,6 +19,8 @@ bool is_unreal_shipping(const fs::path &executable);
 bool is_unity_player(const fs::path &executable);
 // The shipping binary an Unreal bootstrapper starts, if `executable` is one:
 // the child would run without the runtime, so launches target it directly.
+// Names are matched without regard to case, and a project folder named
+// differently is found when it is the only one beside the Engine folder.
 std::optional<fs::path> unreal_shipping_for_bootstrap(const fs::path &executable);
 // The actual 64-bit game process, avoiding engine bootstrappers, crash
 // reporters and installers. `preferred` is relative to `directory`.
