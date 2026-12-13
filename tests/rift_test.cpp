@@ -1,5 +1,7 @@
 #include "common/rift/game.h"
 #include "common/rift/local_games.h"
+#include "common/rift/detection.h"
+#include <cstring>
 #include "tests/temp_dir.h"
 #include <doctest/doctest.h>
 
@@ -178,4 +180,175 @@ TEST_CASE("Steam library folders") {
               "\"AppState\" { \"appid\" \"10\" \"name\" \"Flat Game\" \"installdir\" \"Flat\" }");
   test::write(steam / "steamapps/common/Flat/Flat.exe", "MZ");
   CHECK(rift::steam_oculus_games(steam.path).empty());
+}
+
+namespace {
+// The smallest file is_pe64 accepts: MZ, e_lfanew = 64, then an x64 PE signature.
+std::string pe64() {
+  std::string bytes(64, '\0');
+  bytes[0] = 'M', bytes[1] = 'Z', bytes[0x3C] = 64;
+  return bytes + std::string("PE\0\0\x64\x86", 6);
+}
+// A PE32+ image whose one section holds RCDATA resources: id → UTF-16 text,
+// laid out like UE's BootstrapPackagedGame (201 = binary, 202 = arguments).
+std::string pe64_with_rcdata(const std::vector<std::pair<std::uint32_t, std::u16string>> &items,
+                             std::uint32_t resource_rva = 0x1000) {
+  std::string out(0x200, '\0');
+  auto put16 = [](std::string &b, size_t at, std::uint16_t v) { std::memcpy(b.data() + at, &v, 2); };
+  auto put32 = [](std::string &b, size_t at, std::uint32_t v) { std::memcpy(b.data() + at, &v, 4); };
+  out[0] = 'M', out[1] = 'Z', out[0x3C] = 64;
+  std::memcpy(out.data() + 64, "PE\0\0\x64\x86", 6);
+  put16(out, 64 + 6, 1);         // sections
+  put16(out, 64 + 20, 240);      // optional header size
+  const size_t optional = 64 + 24, section = optional + 240;
+  put16(out, optional, 0x20B);
+  // resources: root (1 type) → type dir (n ids) → n name dirs (1 language) → n data entries → texts
+  const size_t n = items.size(), type_dir = 24, names = type_dir + 16 + 8 * n, data = names + 24 * n;
+  std::string rsrc(data + 16 * n, '\0');
+  put16(rsrc, 14, 1), put32(rsrc, 16, 10), put32(rsrc, 20, 0x80000000u | type_dir);
+  put16(rsrc, type_dir + 14, std::uint16_t(n));
+  for (size_t i = 0; i < n; ++i) {
+    put32(rsrc, type_dir + 16 + 8 * i, items[i].first);
+    put32(rsrc, type_dir + 20 + 8 * i, 0x80000000u | std::uint32_t(names + 24 * i));
+    put16(rsrc, names + 24 * i + 14, 1);
+    put32(rsrc, names + 24 * i + 16, 1033), put32(rsrc, names + 24 * i + 20, std::uint32_t(data + 16 * i));
+  }
+  for (size_t i = 0; i < n; ++i) {
+    put32(rsrc, data + 16 * i, std::uint32_t(0x1000 + rsrc.size()));
+    auto text = items[i].second + u'\0';
+    put32(rsrc, data + 16 * i + 4, std::uint32_t(text.size() * 2));
+    rsrc.append(reinterpret_cast<const char *>(text.data()), text.size() * 2);
+  }
+  put32(out, optional + 112 + 16, resource_rva), put32(out, optional + 112 + 20, std::uint32_t(rsrc.size()));
+  std::memcpy(out.data() + section, ".rsrc", 5);
+  put32(out, section + 8, std::uint32_t(rsrc.size())), put32(out, section + 12, 0x1000);
+  put32(out, section + 16, std::uint32_t(rsrc.size())), put32(out, section + 20, 0x200);
+  return out + rsrc;
+}
+std::optional<fs::path> target_of(const fs::path &bootstrapper) {
+  auto target = rift::unreal_bootstrap_target(bootstrapper);
+  return target ? std::optional{target->executable} : std::nullopt;
+}
+} // namespace
+
+TEST_CASE("an Unreal bootstrapper leads to its shipping binary") {
+  TempDir dir("bootstrap");
+  auto root = dir.path;
+  SUBCASE("same name") {
+    test::write(root / "ADR1FT/Binaries/Win64/ADR1FT-Win64-Shipping.exe", pe64());
+    CHECK(target_of(root / "ADR1FT.exe") ==
+          root / "ADR1FT/Binaries/Win64/ADR1FT-Win64-Shipping.exe");
+  }
+  SUBCASE("other case (Aircar.exe → AirCar-Win64-Shipping.exe)") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Aircar/Binaries/Win64/AirCar-Win64-Shipping.exe", pe64());
+    CHECK(target_of(root / "Aircar.exe") ==
+          root / "Aircar/Binaries/Win64/AirCar-Win64-Shipping.exe");
+  }
+  SUBCASE("other project name, the only project beside Engine") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe", pe64());
+    test::write(root / "Sandman/Content/x.pak", "");
+    CHECK(target_of(root / "DamagedCore.exe") ==
+          root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe");
+  }
+  SUBCASE("without an Engine folder nothing is guessed") {
+    test::write(root / "Sandman/Binaries/Win64/Sandman-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(target_of(root / "DamagedCore.exe"));
+  }
+  SUBCASE("Engine's own UE4Game needs the project and is not taken") {
+    test::write(root / "Engine/Binaries/Win64/UE4Game-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(target_of(root / "ShowdownDemo.exe"));
+  }
+  SUBCASE("two projects: the name decides, otherwise nothing") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "A/Binaries/Win64/Game-Win64-Shipping.exe", pe64());
+    test::write(root / "B/Binaries/Win64/Tool-Win64-Shipping.exe", pe64());
+    CHECK(target_of(root / "game.exe") == root / "A/Binaries/Win64/Game-Win64-Shipping.exe");
+    CHECK_FALSE(target_of(root / "Other.exe"));
+  }
+  SUBCASE("a stub that is not PE64, or a shipping binary itself, is left alone") {
+    fs::create_directories(root / "Engine/Binaries");
+    test::write(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe", "MZ");
+    CHECK_FALSE(target_of(root / "Game.exe"));
+    test::write(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe", pe64());
+    CHECK_FALSE(target_of(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe"));
+    CHECK_FALSE(target_of(root / "Game.bat"));
+  }
+  SUBCASE("a missing folder is no error") {
+    CHECK_FALSE(target_of(root / "gone/Game.exe"));
+  }
+}
+
+TEST_CASE("an Unreal bootstrapper's embedded target and arguments are used") {
+  TempDir dir("bootstrap-rcdata");
+  auto root = dir.path;
+  const auto ue4game = root / "Engine/Binaries/Win64/UE4Game-Win64-Shipping.exe";
+  SUBCASE("UE4Game with the project (Showdown, VR Funhouse)") {
+    test::write(ue4game, pe64());
+    test::write(root / "ShowdownDemo.exe",
+                pe64_with_rcdata({{201, u"Engine\\Binaries\\Win64\\UE4Game-Win64-Shipping.exe"},
+                                  {202, u"..\\..\\..\\ShowdownDemo\\ShowdownDemo.uproject"}}));
+    auto target = rift::unreal_bootstrap_target(root / "ShowdownDemo.exe");
+    REQUIRE(target);
+    CHECK(target->executable == ue4game);
+    CHECK(target->arguments == std::vector<std::string>{"..\\..\\..\\ShowdownDemo\\ShowdownDemo.uproject"});
+  }
+  SUBCASE("a Test build, other case on disk, forward slashes, quoted words") {
+    test::write(root / "Engine/Binaries/Win64/UE4Game-Win64-Test.exe", pe64());
+    test::write(root / "showup.exe", pe64_with_rcdata({{201, u"engine/binaries/win64/ue4game-win64-test.exe"},
+                                                       {202, u"\"My Game\\x.uproject\"  -log \"\""}}));
+    auto target = rift::unreal_bootstrap_target(root / "showup.exe");
+    REQUIRE(target);
+    CHECK(target->executable == root / "Engine/Binaries/Win64/UE4Game-Win64-Test.exe");
+    CHECK(target->arguments == std::vector<std::string>{"My Game\\x.uproject", "-log", ""});
+  }
+  SUBCASE("a target with non-ASCII names") {
+    const auto game = root / paths::from_utf8("Jeu été/Binaries/Win64/Jeu-Win64-Shipping.exe");
+    test::write(game, pe64());
+    test::write(root / "Jeu.exe", pe64_with_rcdata({{201, u"Jeu \u00e9t\u00e9\\Binaries\\Win64\\Jeu-Win64-Shipping.exe"},
+                                                    {202, u"\u00e9t\u00e9"}}));
+    auto target = rift::unreal_bootstrap_target(root / "Jeu.exe");
+    REQUIRE(target);
+    CHECK(target->executable == game);
+    CHECK(target->arguments == std::vector<std::string>{"\u00e9t\u00e9"});
+  }
+  SUBCASE("only the binary, no arguments") {
+    test::write(root / "AirCar/Binaries/Win64/AirCar-Win64-Shipping.exe", pe64());
+    test::write(root / "Aircar.exe", pe64_with_rcdata({{201, u"AirCar/Binaries/Win64/AirCar-Win64-Shipping.exe"}}));
+    auto target = rift::unreal_bootstrap_target(root / "Aircar.exe");
+    REQUIRE(target);
+    CHECK(target->arguments.empty());
+  }
+  SUBCASE("a target leaving the folder, absolute or missing falls back to the names") {
+    test::write(dir.path.parent_path() / "outside.exe", pe64());
+    for (auto bad : {u"..\\outside.exe", u"/bin/sh", u"C:\\Windows\\x.exe", u"Engine\\nothing.exe", u""}) {
+      test::write(root / "Game.exe", pe64_with_rcdata({{201, bad}, {202, u"x"}}));
+      CHECK_FALSE(target_of(root / "Game.exe"));
+      test::write(root / "Game/Binaries/Win64/Game-Win64-Shipping.exe", pe64());
+      auto target = rift::unreal_bootstrap_target(root / "Game.exe");
+      REQUIRE(target);
+      CHECK(target->executable == root / "Game/Binaries/Win64/Game-Win64-Shipping.exe");
+      CHECK(target->arguments.empty());
+      fs::remove_all(root / "Game");
+    }
+    fs::remove(dir.path.parent_path() / "outside.exe");
+  }
+  SUBCASE("a target that is the bootstrapper itself, or no PE64, is ignored") {
+    test::write(root / "Self.exe", pe64_with_rcdata({{201, u"Self.exe"}}));
+    CHECK_FALSE(target_of(root / "Self.exe"));
+    test::write(root / "Engine/Binaries/Win64/Stub.exe", "MZ");
+    test::write(root / "Stub.exe", pe64_with_rcdata({{201, u"Engine\\Binaries\\Win64\\Stub.exe"}}));
+    CHECK_FALSE(target_of(root / "Stub.exe"));
+  }
+  SUBCASE("a broken resource table is no error") {
+    test::write(ue4game, pe64());
+    test::write(root / "Broken.exe", pe64_with_rcdata({{201, u"Engine\\Binaries\\Win64\\UE4Game-Win64-Shipping.exe"}},
+                                                      0x9000));   // points outside every section
+    CHECK_FALSE(target_of(root / "Broken.exe"));
+    auto cut = pe64_with_rcdata({{201, u"Engine\\Binaries\\Win64\\UE4Game-Win64-Shipping.exe"}});
+    test::write(root / "Cut.exe", cut.substr(0, 0x220));   // ends inside the tree
+    CHECK_FALSE(target_of(root / "Cut.exe"));
+    CHECK(rift::imported_dlls(root / "Cut.exe"));         // the shared PE reader still reads headers
+  }
 }
