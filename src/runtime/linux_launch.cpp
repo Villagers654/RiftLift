@@ -190,14 +190,22 @@ int launch(const LaunchRequest &request) {
   const auto layout = runtime::layout(request.root);
   // Records saved before nested Unreal layouts were detected name the
   // bootstrapper, whose child would run without the runtime.
-  if (auto shipping = rift::unreal_shipping_for_bootstrap(game.executable_path())) {
-    game.executable = shipping->lexically_relative(game.directory).generic_string();
+  bool unreal_bootstrap = false;
+  if (auto target = rift::unreal_bootstrap_target(game.executable_path())) {
+    unreal_bootstrap = true;
+    game.executable = target->executable.lexically_relative(game.directory).generic_string();
+    // The bootstrapper's own arguments come first (UE4Game reads the project from the first word).
+    std::string embedded;
+    for (const auto &a : target->arguments)
+      embedded += " " + a;
+    if (!std::ranges::starts_with(game.arguments, target->arguments))
+      game.arguments.insert(game.arguments.begin(), target->arguments.begin(), target->arguments.end());
     if (!std::ranges::any_of(game.arguments, [](auto &a) {
           auto v = lower(a);
           return v == "-vr" || v == "-oculus" || v == "-openxr" || v == "-steamvr";
         }))
       game.arguments.push_back("-vr");
-    log::info("runtime", "Launching the Unreal shipping binary {}.", game.executable);
+    log::info("runtime", "Launching the Unreal game binary {}{}.", game.executable, embedded);
   }
   const auto executable = game.executable_path();
   std::error_code ec;
@@ -213,7 +221,7 @@ int launch(const LaunchRequest &request) {
   if (rift::uses_openvr_runtime(game.directory)) capabilities.insert("openvr");
   if (rift::uses_unity_oculus_plugin(game.directory)) capabilities.insert("unity-oculus-plugin");
   if (rift::uses_d3d12_runtime(executable)) capabilities.insert("d3d12");
-  const bool unity = rift::is_unity_player(executable), unreal = rift::is_unreal_shipping(executable);
+  const bool unity = rift::is_unity_player(executable), unreal = unreal_bootstrap || rift::is_unreal_shipping(executable);
   if (unity) capabilities.insert("unity");
   if (unreal) capabilities.insert("unreal");
   const auto backend = select_backend(get(request.env, "RIFTLIFT_RUNTIME_BACKEND"), game.arguments, capabilities);
