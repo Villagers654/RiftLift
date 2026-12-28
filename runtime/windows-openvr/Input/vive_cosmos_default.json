@@ -5,6 +5,16 @@
   "name": "RiftLift for Vive Cosmos",
   "bindings": {
     "/actions/touch": {
+      "haptics": [
+        {
+          "path": "/user/hand/left/output/haptic",
+          "output": "/actions/touch/out/haptic"
+        },
+        {
+          "path": "/user/hand/right/output/haptic",
+          "output": "/actions/touch/out/haptic"
+        }
+      ],
       "poses": [
         {
           "path": "/user/hand/left/pose/handgrip",

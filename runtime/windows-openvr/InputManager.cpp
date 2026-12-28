@@ -51,6 +51,8 @@ InputManager::InputManager()
 		pose.ThePose = OVR::Posef::Identity();
 	for (ovrPoseStatef& pose : m_LastHandPose)
 		pose.ThePose = OVR::Posef::Identity();
+	for (vr::TrackedDeviceIndex_t& device : m_HandOffsetDevice)
+		device = vr::k_unTrackedDeviceIndexInvalid;
 
 	if (!EnsureInputReady())
 		vr::VROverlay()->ShowMessageOverlay("Controller input is still initializing and will be retried automatically.", "Input initialization", "Continue");
@@ -72,8 +74,8 @@ void InputManager::InitializeInputDevices()
 	err = vr::VRInput()->GetActionSetHandle("/actions/touch", &handle);
 	if (err == vr::VRInputError_None)
 	{
-		m_InputDevices.push_back(new OculusTouch(handle, vr::TrackedControllerRole_LeftHand));
-		m_InputDevices.push_back(new OculusTouch(handle, vr::TrackedControllerRole_RightHand));
+		m_InputDevices.push_back(new OculusTouch(handle, vr::TrackedControllerRole_LeftHand, m_Lock));
+		m_InputDevices.push_back(new OculusTouch(handle, vr::TrackedControllerRole_RightHand, m_Lock));
 	}
 	m_LastError = err;
 }
@@ -295,6 +297,37 @@ ovrPoseStatef InputManager::TrackedDevicePoseToOVRPose(vr::TrackedDevicePose_t p
 	return REV::TrackedDevicePoseToOVRPose(pose, lastPose, time);
 }
 
+// SteamVR's raw pose of a Touch controller is not the Oculus one: its Oculus
+// driver moves the hand pose forward and up, then tilts it by 39.4 degrees, and
+// drivers that present Touch controllers follow it. This undoes that. Other
+// controllers only get a 45-degree offset to better fit the Oculus Touch pose.
+vr::TrackedDevicePose_t InputManager::ToTouchPose(int hand, vr::TrackedDeviceIndex_t device, const vr::TrackedDevicePose_t& pose)
+{
+	if (m_HandOffsetDevice[hand] != device)
+	{
+		char type[vr::k_unMaxPropertyStringSize] = {};
+		vr::VRSystem()->GetStringTrackedDeviceProperty(device, vr::Prop_ControllerType_String, type, sizeof(type));
+		// Without a type yet, the controller is still being set up: ask again.
+		if (*type)
+			m_HandOffsetDevice[hand] = device;
+
+		if (strcmp(type, "oculus_touch") == 0)
+		{
+			const OVR::Vector3f forward(hand == ovrHand_Left ? -0.007f : 0.007f, 0.0361240f, -0.0376170f);
+			const OVR::Matrix4f rawFromTouch = OVR::Matrix4f::Translation(forward) * OVR::Matrix4f::RotationX(OVR::DegreeToRad(39.4f));
+			m_HandOffset[hand] = REV::Matrix4f(rawFromTouch.InvertedHomogeneousTransform());
+		}
+		else
+		{
+			m_HandOffset[hand] = REV::Matrix4f(OVR::Matrix4f::RotationX(-MATH_FLOAT_PIOVER4));
+		}
+	}
+
+	vr::TrackedDevicePose_t touch;
+	vr::VRSystem()->ApplyTransform(&touch, &pose, &m_HandOffset[hand]);
+	return touch;
+}
+
 void InputManager::GetTrackingState(ovrSession session, ovrTrackingState* outState, double absTime)
 {
 	std::lock_guard<std::recursive_mutex> guard(m_Lock);
@@ -331,11 +364,7 @@ void InputManager::GetTrackingState(ovrSession session, ovrTrackingState* outSta
 			continue;
 		}
 
-		// Apply a 45-degree offset to better fit the Oculus Touch pose
-		vr::TrackedDevicePose_t pose;
-		vr::HmdMatrix34_t offset = REV::Matrix4f(OVR::Matrix4f::RotationX(-MATH_FLOAT_PIOVER4));
-		vr::VRSystem()->ApplyTransform(&pose, &poses[hands[i]], &offset);
-
+		vr::TrackedDevicePose_t pose = ToTouchPose(i, hands[i], poses[hands[i]]);
 		outState->HandPoses[i] = TrackedDevicePoseToOVRPose(pose, m_LastHandPose[i], absTime);
 		outState->HandStatusFlags[i] = TrackedDevicePoseToOVRStatusFlags(pose);
 	}
@@ -393,6 +422,9 @@ ovrResult InputManager::GetDevicePoses(ovrSession session, ovrTrackedDeviceType*
 		// If the tracking index is invalid it will fall outside of the range of the array
 		if (index >= vr::k_unMaxTrackedDeviceCount)
 			return ovrError_DeviceUnavailable;
+		// The same hand poses as ovr_GetTrackingState.
+		if (deviceTypes[i] == ovrTrackedDevice_LTouch || deviceTypes[i] == ovrTrackedDevice_RTouch)
+			poses[index] = ToTouchPose(deviceTypes[i] == ovrTrackedDevice_LTouch ? ovrHand_Left : ovrHand_Right, index, poses[index]);
 		outDevicePoses[i] = TrackedDevicePoseToOVRPose(poses[index], m_LastPoses[index], absTime);
 	}
 
@@ -424,27 +456,35 @@ void InputManager::OculusTouch::HapticsThread(OculusTouch* device)
 	std::chrono::microseconds freq(std::chrono::seconds(1));
 	freq /= REV_HAPTICS_SAMPLE_RATE;
 
+	// SteamVR ignores the legacy TriggerHapticPulse from an application with an
+	// action manifest. Its vibration action takes a duration, so the samples go
+	// out as short overlapping vibrations at their peak strength.
+	const std::chrono::milliseconds interval(20);
+	std::chrono::steady_clock::time_point next;
+	float peak = 0.0f;
+
 	while (device->m_bHapticsRunning)
 	{
 		float sample = (device->m_Haptics.GetSample() + device->m_Haptics.GetSample()) / 2.0f;
-		if (sample > 0.0f)
+		peak = std::max(peak, sample);
+		// Stay out of the native OpenVR client while there is no haptic work.
+		if (peak > 0.0f && std::chrono::steady_clock::now() >= next)
 		{
-			// Avoid continuously entering the native OpenVR client from both
-			// controller threads when there is no haptic work. Proton's vrclient
-			// bridge can serialize device-role queries internally, and two idle
-			// polling threads otherwise race during controller initialization.
-			vr::TrackedDeviceIndex_t touch = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(device->Role);
-			if (touch != vr::k_unTrackedDeviceIndexInvalid)
-				vr::VRSystem()->TriggerHapticPulse(touch, 0, (uint16_t)(freq.count() * sample));
+			std::lock_guard<std::recursive_mutex> guard(device->m_InputLock);
+			vr::VRInput()->TriggerHapticVibrationAction(device->m_Haptic, 0.0f, 0.03f, 160.0f, std::min(peak, 1.0f), device->Handle);
+			next = std::chrono::steady_clock::now() + interval;
+			peak = 0.0f;
 		}
 
 		std::this_thread::sleep_for(freq);
 	}
 }
 
-InputManager::OculusTouch::OculusTouch(vr::VRActionSetHandle_t actionSet, vr::ETrackedControllerRole role)
+InputManager::OculusTouch::OculusTouch(vr::VRActionSetHandle_t actionSet, vr::ETrackedControllerRole role, std::recursive_mutex& inputLock)
 	: InputDevice(actionSet)
 	, Role(role)
+	, m_InputLock(inputLock)
+	, m_Haptic(vr::k_ulInvalidActionHandle)
 	, m_bHapticsRunning(true)
 {
 	/** Returns a handle for any path in the input system. E.g. /user/hand/right */
@@ -473,6 +513,8 @@ InputManager::OculusTouch::OculusTouch(vr::VRActionSetHandle_t actionSet, vr::ET
 	GET_TOUCH_ACTION(Button_HandTrigger);
 
 #undef GET_HANDED_ACTION
+
+	vr::VRInput()->GetActionHandle("/actions/touch/out/Haptic", &m_Haptic);
 
 	m_HapticsThread = std::thread(HapticsThread, this);
 }
