@@ -113,6 +113,11 @@
       "type": "pose"
     },
     {
+      "name": "/actions/touch/out/Haptic",
+      "requirement": "optional",
+      "type": "vibration"
+    },
+    {
       "name": "/actions/xbox/in/Button_A",
       "requirement": "optional",
       "type": "boolean"
@@ -289,6 +294,7 @@
       "/actions/touch/in/Touch_ThumbRest": "Thumbrest touch",
       "/actions/touch/in/Touch_IndexTrigger": "Trigger touch",
       "/actions/touch/in/Pose": "Pose",
+      "/actions/touch/out/Haptic": "Vibration",
       "/actions/xbox/in/Button_A": "A",
       "/actions/xbox/in/Button_B": "B",
       "/actions/xbox/in/Button_RThumb": "Right stick",

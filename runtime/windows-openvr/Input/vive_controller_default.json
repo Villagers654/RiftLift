@@ -105,6 +105,16 @@
       ]
     },
     "/actions/touch": {
+      "haptics": [
+        {
+          "path": "/user/hand/left/output/haptic",
+          "output": "/actions/touch/out/haptic"
+        },
+        {
+          "path": "/user/hand/right/output/haptic",
+          "output": "/actions/touch/out/haptic"
+        }
+      ],
       "chords": [
         {
           "inputs": [

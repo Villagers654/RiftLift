@@ -70,7 +70,7 @@ public:
 	class OculusTouch : public InputDevice
 	{
 	public:
-		OculusTouch(vr::VRActionSetHandle_t actionSet, vr::ETrackedControllerRole role);
+		OculusTouch(vr::VRActionSetHandle_t actionSet, vr::ETrackedControllerRole role, std::recursive_mutex& inputLock);
 		virtual ~OculusTouch();
 
 		virtual ovrControllerType GetType();
@@ -107,6 +107,8 @@ public:
 		vr::VRActionHandle_t m_Button_IndexTrigger;
 		vr::VRActionHandle_t m_Button_HandTrigger;
 
+		std::recursive_mutex& m_InputLock;
+		vr::VRActionHandle_t m_Haptic;
 		HapticsBuffer m_Haptics;
 		std::atomic_bool m_bHapticsRunning;
 
@@ -203,8 +205,11 @@ private:
 	riftlift::menu::Menu m_Menu{riftlift::menu::from_environment()};
 	ovrPoseStatef m_LastPoses[vr::k_unMaxTrackedDeviceCount];
 	ovrPoseStatef m_LastHandPose[ovrHand_Count];
+	vr::TrackedDeviceIndex_t m_HandOffsetDevice[ovrHand_Count];
+	vr::HmdMatrix34_t m_HandOffset[ovrHand_Count];
 
 	ovrResult InputErrorToOvrError(vr::EVRInputError error);
+	vr::TrackedDevicePose_t ToTouchPose(int hand, vr::TrackedDeviceIndex_t device, const vr::TrackedDevicePose_t& pose);
 	unsigned int TrackedDevicePoseToOVRStatusFlags(vr::TrackedDevicePose_t pose);
 	ovrPoseStatef TrackedDevicePoseToOVRPose(vr::TrackedDevicePose_t pose, ovrPoseStatef& lastPose, double time);
 };
