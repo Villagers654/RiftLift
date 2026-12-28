@@ -40,6 +40,7 @@
 #define MSG_ACHIEVEMENT_PROGRESS UINT32_C(0x4F9FDE1D)
 #define MSG_ACHIEVEMENT_UNLOCK UINT32_C(0x593CCBDD)
 #define MSG_CLOUD_BUCKET_METADATA UINT32_C(0x7327A50D)
+#define MSG_CLOUD_USER_DIRECTORY UINT32_C(0x76A42EEE)
 #define MSG_LOGGED_IN_USER_FRIENDS UINT32_C(0x587C2A8D)
 #define MSG_PLATFORM_INITIALIZE_WINDOWS_ASYNC UINT32_C(0x6DA7BA8F)
 #define PLATFORM_INITIALIZE_SUCCESS 0
@@ -859,6 +860,30 @@ __declspec(dllexport) uint64_t __cdecl ovr_CloudStorage_Load(const char *bucket,
     function_type function = convert.target;
     log_call("cloud load request forwarded");
     return function ? function(bucket, key) : 0;
+}
+
+/* The local session has no folder Meta syncs. Some games ask for it during
+ * startup and wait for the reply before they load anything (Phantom: Covert
+ * Ops stays on a black screen), and Meta's uninitialized implementation never
+ * sends one. Told that it is unavailable, they keep their saves locally. */
+__declspec(dllexport) uint64_t __cdecl ovr_CloudStorage2_GetUserDirectoryPath(void)
+{
+    typedef uint64_t(__cdecl *function_type)(void);
+    FakeMessage *message;
+    uint64_t id;
+    if (real_platform_initialized()) {
+        union { FARPROC source; function_type target; } convert = {real_proc("ovr_CloudStorage2_GetUserDirectoryPath")};
+        return convert.target ? convert.target() : 0;
+    }
+    message = new_message(MSG_CLOUD_USER_DIRECTORY);
+    if (!message) {
+        return 0;
+    }
+    message->error = ERROR_UNAVAILABLE;
+    id = message->request_id;
+    log_call("cloud user directory request: no cloud storage, unavailable queued");
+    push(message);
+    return id;
 }
 
 __declspec(dllexport) uint64_t __cdecl ovr_User_GetLoggedInUserFriends(void)
