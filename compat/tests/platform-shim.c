@@ -173,6 +173,15 @@ int main(void) {
     CHECK(ovr_Message_GetType(message) == MSG_ASSET_LIST);
     CHECK(ovr_AssetDetailsArray_GetSize(ovr_Message_GetAssetDetailsArray(message)) == 0);
     ovr_FreeMessage(message);
+    /* No cloud folder in the local session, but the game must hear so: some
+     * wait for this reply before they load anything. */
+    request = ovr_CloudStorage2_GetUserDirectoryPath();
+    message = pop_reply(request);
+    CHECK(ovr_Message_GetType(message) == MSG_CLOUD_USER_DIRECTORY);
+    CHECK(ovr_Message_IsError(message));
+    CHECK(ovr_Error_GetCode(ovr_Message_GetError(message)) == ERROR_UNAVAILABLE);
+    CHECK(ovr_Message_GetString(message) == NULL);
+    ovr_FreeMessage(message);
     CHECK(ovr_Achievements_Unlock("first") == 81);
     _putenv("RIFTLIFT_PLATFORM_OFFLINE=1");
     request = ovr_Achievements_Unlock("first");
@@ -198,6 +207,7 @@ int main(void) {
     ovr_FreeMessage(message);
     set_initialized.target(true);
     CHECK(ovr_AssetFile_GetList() == 71);
+    CHECK(ovr_CloudStorage2_GetUserDirectoryPath() == 91);
     void *real_message = ovr_PopMessage();
     CHECK(real_message && ovr_Message_GetNativeMessage(real_message) == real_message);
     uint64_t real_object = 0;
@@ -205,6 +215,6 @@ int main(void) {
     CHECK(ovr_AssetDetailsArray_GetSize(&real_object) == 3);
     CHECK(!strcmp(ovr_User_GetDisplayName(&real_object), "Real user"));
     CHECK(ovr_User_GetPresenceStatus(&real_object) == 2);
-    puts("Platform initialization, brokered identity and entitlement, errors without a broker, local asset enumeration, achievement unlocks, uninitialized polling and native forwarding tests passed");
+    puts("Platform initialization, brokered identity and entitlement, errors without a broker, local asset enumeration, the cloud directory, achievement unlocks, uninitialized polling and native forwarding tests passed");
     return 0;
 }

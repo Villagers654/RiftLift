@@ -20,6 +20,7 @@ Compatibility results are listed separately for Windows and Linux. Results can v
 | [Lone Echo](https://www.youtube.com/watch?v=2pmV2mwAV9k) | Meta Rift Store; Windows: 3.17.4 | ✅ | ✅ | Yes | — |
 | [Lone Echo 2](https://www.meta.com/experiences/pcvr/lone-echo-ii/1711938725528735/) | Meta Rift Store | Untested | ✅ | Yes | With WiVRn, the left controller's menu button doesn't open the game menu; press the right menu button and close Meta's menu, or use SteamVR ([#25](https://github.com/Villagers654/RiftLift/issues/25)). |
 | [Oculus First Contact](https://www.meta.com/experiences/pcvr/oculus-first-contact/1217155751659625/) | Meta Rift Store; Windows: 1.1.9 | ✅ | ✅ | Yes | — |
+| [Phantom: Covert Ops](https://www.meta.com/experiences/pcvr/phantom-covert-ops/1766848360109262/) | Meta Rift Store; Windows: 1.0.498003 | ✅ | Untested | No | — |
 | [StereoPaint](https://store.steampowered.com/app/1920760/StereoPaint/) | Steam | Untested | ✅ | Yes | — |
 | [Stormland](https://www.meta.com/experiences/pcvr/stormland/1360938750683878/) | Meta Rift Store; Windows: Stormland_008 | ✅ | ✅ | Yes | — |
 | [SUPERHOT VR](https://store.steampowered.com/app/617830/SUPERHOT_VR/) | Steam Oculus mode | Untested | ✅ | No | — |
